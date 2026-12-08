@@ -1,0 +1,135 @@
+# Release workflow: build jj on a tag push and attach the artifact to the tag.
+#
+# Runs when a `v*` or `jj-*` tag is pushed (fork releases use `jj-<version>` tags
+# on the colony `main`; upstream `v*` tags also match and simply build that tree).
+# It builds the macOS binary, assembles the same SE-0305 `.artifactbundle.zip`
+# that colony-release publishes to ant-archive, and attaches three
+# `org.tangled.repo.artifact` records to the tag commit:
+#
+#   jj-<version>.artifactbundle.zip        the consumable binary bundle
+#   jj-<version>.artifactbundle.zip.sha256 the checksum SPM verifies
+#   Package.swift.snippet                  a ready-to-paste .binaryTarget stanza
+#                                          with the getBlob URL + checksum filled in
+#
+# Artifacts are served from the knot, so the stable public URL of the zip is:
+#   https://$TANGLED_REPO_KNOT/xrpc/com.atproto.sync.getBlob?did=$TANGLED_REPO_REPO_DID&cid=<blobCid>
+# (the repo page shows the same files linked from the tag).
+#
+# One-time setup (website / CLI, see AGENTS.md "Releasing on Tangled"):
+#   1. repo Settings -> Pipelines: enable "Run CI with Tangled" (or your spindle)
+#   2. repo Settings -> Pipelines -> Secrets: RELEASE_HANDLE (a repo owner or
+#      collaborator handle) and RELEASE_APP_PASSWORD (an app password for that
+#      account on its PDS)
+#   3. Namespace workspace: `nsc auth trust-relationships add ...` for the spindle
+#      OIDC issuer (docs: Spindles -> Engines -> Namespace), and a macOS machine
+#   4. fill in namespace.workspace below
+when:
+  - event: ["push"]
+    tag: ["v*", "jj-*"]
+engine: namespace
+namespace:
+  workspace: REPLACE_WITH_NAMESPACE_WORKSPACE_ID
+  # pick an available macOS machine; on macOS steps run on the machine itself
+  machine: macos/arm64:2x8
+  selectors:
+    - macos.version=15.x
+  nix: true
+  dependencies:
+    - git
+    - curl
+    - jq
+    - cargo
+    - rustc
+    - "unstable#atproto-goat"
+steps:
+  - name: "Build jj"
+    command: |
+      set -euo pipefail
+      version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | sed -n '1p')
+      echo "building jj $version (tag $TANGLED_REF_NAME)"
+      cargo build --release --locked --bin jj
+      printed=$(./target/release/jj --version)
+      echo "$printed"
+      case "$printed" in *"$version"*) ;; *) echo "run-check failed" >&2; exit 1;; esac
+      case "$(uname -sm)" in
+        "Darwin arm64") triple=macos-arm64 ;;
+        "Darwin x86_64") triple=macos-x64 ;;
+        *) echo "unsupported host: $(uname -sm)" >&2; exit 1 ;;
+      esac
+      echo "version=$version" >> "$TANGLED_WORKSPACE.env" 2>/dev/null || true
+      echo "VERSION=$version" > /tmp/jj-release.env
+      echo "TRIPLE=$triple" >> /tmp/jj-release.env
+
+  - name: "Assemble artifactbundle"
+    command: |
+      set -euo pipefail
+      . /tmp/jj-release.env
+      variant="jj-${VERSION}-${TRIPLE}"
+      rm -rf "jj.artifactbundle" dist
+      mkdir -p "jj.artifactbundle/$variant" dist
+      cp target/release/jj "jj.artifactbundle/$variant/jj"
+      cat > jj.artifactbundle/info.json <<EOF
+      {
+        "schemaVersion": "1.0",
+        "artifacts": {
+          "jj": {
+            "type": "executable",
+            "version": "$VERSION",
+            "variants": [
+              { "path": "$variant/jj", "supportedTriples": ["$TRIPLE"] }
+            ]
+          }
+        }
+      }
+      EOF
+      zip -r -X "dist/jj-${VERSION}.artifactbundle.zip" jj.artifactbundle
+      (cd dist && sha256sum "jj-${VERSION}.artifactbundle.zip" > "jj-${VERSION}.artifactbundle.zip.sha256")
+      ls -la dist
+
+  - name: "Attach artifacts to the tag"
+    command: |
+      set -euo pipefail
+      . /tmp/jj-release.env
+      goat account login -u "$RELEASE_HANDLE" -p "$RELEASE_APP_PASSWORD"
+      xrpc="https://$TANGLED_REPO_KNOT/xrpc"
+      token() { goat account service-auth --aud "$TANGLED_REPO_REPO_DID" --lxm "$1"; }
+      oid=$(git rev-parse HEAD)
+      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+      attach() { # attach <file> -> prints blob cid
+        local file="$1"
+        local blob
+        blob=$(curl -fsS "$xrpc/com.atproto.repo.uploadBlob" \
+          -H "Authorization: Bearer $(token com.atproto.repo.uploadBlob)" \
+          -H "Content-Type: application/octet-stream" \
+          --data-binary "@$file" | jq -c .blob)
+        jq -n \
+          --arg repo "$TANGLED_REPO_REPO_DID" \
+          --arg oid "$oid" \
+          --arg name "$(basename "$file")" \
+          --arg now "$now" \
+          --argjson blob "$blob" \
+          '{repo: $repo, collection: "org.tangled.repo.artifact", record: {
+            "$type": "org.tangled.repo.artifact",
+            subject: {"$type": "org.tangled.git.oid", oid: $oid},
+            name: $name, createdAt: $now, artifact: $blob }}' |
+        curl -fsS "$xrpc/com.atproto.repo.createRecord" \
+          -H "Authorization: Bearer $(token com.atproto.repo.createRecord)" \
+          -H "Content-Type: application/json" \
+          --data-binary @- > /dev/null
+        jq -r .blob.cid <<<"$blob"
+      }
+
+      zip="dist/jj-${VERSION}.artifactbundle.zip"
+      zip_cid=$(attach "$zip")
+      attach "dist/jj-${VERSION}.artifactbundle.zip.sha256" > /dev/null
+      sha=$(cut -d' ' -f1 "dist/jj-${VERSION}.artifactbundle.zip.sha256")
+      {
+        echo "// Attached to tag $TANGLED_REF_NAME of $TANGLED_REPO_NAME — paste into your Package.swift"
+        echo ".binaryTarget("
+        echo "  name: \"jj\","
+        echo "  url: \"https://$TANGLED_REPO_KNOT/xrpc/com.atproto.sync.getBlob?did=$TANGLED_REPO_REPO_DID&cid=$zip_cid\","
+        echo "  checksum: \"$sha\")"
+      } > dist/Package.swift.snippet
+      attach dist/Package.swift.snippet > /dev/null
+      echo "attached: $zip (cid $zip_cid), sha256, Package.swift.snippet to $TANGLED_REF_NAME @ $oid"

@@ -52,3 +52,32 @@ tools), never raw `git`.
 Note: GitHub rejects pushes that would publish a private email (GH007), so colony
 commits pushed to `github` use the account's `users.noreply.github.com` identity
 for author and committer.
+
+## Releasing a public artifact on Tangled (spindle)
+
+`.tangled/workflows/release-jj.yml` runs on `v*`/`jj-*` tag pushes on a macOS
+Namespace machine: it builds `jj`, assembles the same SE-0305
+`jj-<version>.artifactbundle.zip` that colony-release publishes to ant-archive
+(`jj.artifactbundle/info.json` + `jj-<version>-macos-arm64/jj`), and attaches
+the zip, its `.sha256`, and a ready-made `Package.swift.snippet` to the tag as
+`org.tangled.repo.artifact` records. The zip is publicly downloadable from the
+knot: `https://<knot>/xrpc/com.atproto.sync.getBlob?did=<repoDid>&cid=<blobCid>`.
+
+The root `Package.swift` is the public consumer manifest: a `.binaryTarget` for
+`jj` pointing at that getBlob URL + checksum (placeholders until the first tag;
+each tag carries the filled-in snippet). Anyone can then consume jj in a
+sandboxed app exactly like leporello does — pin url+checksum, copy the binary
+into the app bundle, inherit-sign it.
+
+One-time setup, all on the website/CLI (the vendored tangled-cli cannot do these
+against the deployed knot — it speaks the retired `sh.tangled.*` namespace):
+
+1. Create the repo on tangled.org (`promptping.ai/jj`, fork of `jj-vcs/jj`).
+2. Repo Settings → Pipelines: enable the Tangled spindle; add secrets
+   `RELEASE_HANDLE` + `RELEASE_APP_PASSWORD` (a PDS app password for that account).
+3. Namespace workspace: `nsc auth trust-relationships add` trusting the spindle's
+   OIDC issuer (docs: Spindles → Engines → Namespace); provide a macOS machine and
+   set `namespace.workspace` in the workflow.
+4. Tag a release on colony `main` (`jj-0.48.0`) and push the tag:
+   `jj git push --remote origin --tag jj-0.48.0` — the push validates the workflow
+   file, then the run attaches the artifacts to the tag.

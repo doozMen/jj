@@ -1,3 +1,13 @@
+> **This repository is a fork.** It is maintained by
+> [promptping.ai](https://tangled.org/promptping.ai) (Tangled:
+> `promptping.ai/jj`, GitHub mirror: `github.com/doozMen/jj`) and exists to build
+> the `jj` binary that [jjant](https://tangled.org/promptping.ai/jjant) embeds.
+> The **upstream original is [jj-vcs/jj](https://github.com/jj-vcs/jj)** — all
+> issues, PRs and releases belong there. This fork carries additions and removals
+> only on top of an upstream release tag; see [AGENTS.md](AGENTS.md) for the fork
+> contract, the remotes and the sync procedure. Which jj actually ships is the
+> artifact pin in leporello's `Madamina/Package.swift`, not this checkout.
+
 <div class="title-block" style="text-align: center;" align="center">
 
 # Jujutsu—a version control system

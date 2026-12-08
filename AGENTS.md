@@ -21,9 +21,15 @@ Additions and removals only, on top of an upstream revision:
 
 | Remote | URL | Role |
 |---|---|---|
-| `origin` | `git@tangled.org:promptping.ai/jj` (SSH via the 1Password agent, bookmark `ssh://git@tangled.org`) | Canonical public fork on Tangled. Create the empty repo in the Tangled website first; a local remote does not create it. |
-| `github` | `https://github.com/doozMen/jj.git` | HTTPS mirror for upstream collaboration. |
-| `upstream` | `https://github.com/jj-vcs/jj.git` | Fetch only. Its push URL is `/dev/null`, so a push fails fast. Never push colony changes here. |
+| `origin` | `git@tangled.org:promptping.ai/jj` (SSH via the 1Password agent, bookmark `ssh://git@tangled.org`) | Canonical public fork on Tangled. Create it in the Tangled website first (a local remote does not create it) — as a **fork of `https://github.com/jj-vcs/jj`** so the record keeps the GitHub original as its `source`; an empty repo also accepts pushes. |
+| `github` | `https://github.com/doozMen/jj.git` | HTTPS mirror of our fork, retained because upstream jj-vcs only takes PRs on GitHub. Not the home of the fork. |
+| `upstream` | `https://github.com/jj-vcs/jj.git` | The original, which stays on GitHub. Fetch only: its push URL is `/dev/null`, so a push fails fast. Never push colony changes here. |
+
+Note: `tangled-cli repo fork <owner>/<name>` in the vendored CLI forks a repo that
+already lives on Tangled; forking *from GitHub* is the Tangled website flow. The
+vendored CLI also calls the retired `sh.tangled.*` XRPC namespace — the deployed
+knot answers `org.tangled.*` — so its `repo create`/`fork` 404 until it is updated;
+the website or a patched CLI is the way in.
 
 List them with `jj git remote list` (jj ≥ 0.48 removed the bare `jj remote`
 subcommand). Manage the checkout with jj (`jj -R jj-tool ...` or the jjant MCP
